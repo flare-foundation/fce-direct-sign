@@ -144,6 +144,119 @@ func RunE2ETest(s *base.Support, instructionSenderAddr common.Address, extProxyU
 	return nil
 }
 
+// RunE2ETestDirect executes the sign extension end-to-end test using the
+// proxy's POST /direct endpoint instead of on-chain contract calls.
+func RunE2ETestDirect(extProxyURL, apiKey string, pollTimeout time.Duration) error {
+	// ── Step 1: Fetch TEE public key and ECIES-encrypt a test private key ──
+	logger.Infof("Step 1: Fetching TEE public key from extension proxy...")
+	teeInfo, err := fccutils.TeeInfo(extProxyURL)
+	if err != nil {
+		return errors.Errorf("fetch TEE info: %s", err)
+	}
+
+	ecdsaPub, err := types.ParsePubKey(teeInfo.MachineData.PublicKey)
+	if err != nil {
+		return errors.Errorf("parse TEE public key: %s", err)
+	}
+
+	eciesPub := &ecies.PublicKey{
+		X:      ecdsaPub.X,
+		Y:      ecdsaPub.Y,
+		Curve:  ecies.DefaultCurve,
+		Params: ecies.ECIES_AES128_SHA256,
+	}
+
+	// Fixed test private key for deterministic verification.
+	testPrivKeyHex := "fad9c8855b740a0b7ed4c221dbad0f33a83a49cad6b3fe8d5817ac83d38b6a19"
+	testPrivKeyBytes, _ := hex.DecodeString(testPrivKeyHex)
+	testPrivKey, err := crypto.ToECDSA(testPrivKeyBytes)
+	if err != nil {
+		return errors.Errorf("parse test private key: %s", err)
+	}
+	testAddress := crypto.PubkeyToAddress(testPrivKey.PublicKey)
+	logger.Infof("  Test private key address: %s", testAddress.Hex())
+
+	ciphertext, err := ecies.Encrypt(rand.Reader, eciesPub, testPrivKeyBytes, nil, nil)
+	if err != nil {
+		return errors.Errorf("ECIES encrypt: %s", err)
+	}
+	logger.Infof("  Encrypted key: %d bytes", len(ciphertext))
+
+	// ── Step 2: updateKey via /direct ──
+	opTypeKey := stringToBytes32Hash("KEY")
+	opCommandUpdate := stringToBytes32Hash("UPDATE")
+	opCommandSign := stringToBytes32Hash("SIGN")
+
+	logger.Infof("Step 2: Sending updateKey via /direct...")
+	updateKeyID, err := fccutils.SendDirect(extProxyURL, apiKey, opTypeKey, opCommandUpdate, ciphertext)
+	if err != nil {
+		return errors.Errorf("direct updateKey: %s", err)
+	}
+	logger.Infof("  updateKey action ID: %s", updateKeyID.Hex())
+
+	// ── Step 3: Poll for updateKey result ──
+	logger.Infof("Step 3: Waiting for updateKey result...")
+	updateResult, err := pollDirectResult(extProxyURL, updateKeyID, pollTimeout)
+	if err != nil {
+		return errors.Errorf("poll updateKey: %s", err)
+	}
+	if updateResult.Status == 0 {
+		return errors.Errorf("updateKey instruction failed: %s", updateResult.Log)
+	}
+	logger.Infof("  updateKey succeeded (status=%d)", updateResult.Status)
+
+	// ── Step 4: sign via /direct ──
+	testMessage := []byte("Hello from the sign extension direct test!")
+	logger.Infof("Step 4: Sending sign via /direct...")
+	signID, err := fccutils.SendDirect(extProxyURL, apiKey, opTypeKey, opCommandSign, testMessage)
+	if err != nil {
+		return errors.Errorf("direct sign: %s", err)
+	}
+	logger.Infof("  sign action ID: %s", signID.Hex())
+
+	// ── Step 5: Poll for sign result and verify ──
+	logger.Infof("Step 5: Waiting for sign result...")
+	signResult, err := pollDirectResult(extProxyURL, signID, pollTimeout)
+	if err != nil {
+		return errors.Errorf("poll sign: %s", err)
+	}
+	if signResult.Status == 0 {
+		return errors.Errorf("sign instruction failed: %s", signResult.Log)
+	}
+
+	_, sigBytes, err := abiDecodeTwo(signResult.Data)
+	if err != nil {
+		return errors.Errorf("ABI decode (bytes,bytes): %s", err)
+	}
+	logger.Infof("  Signature: %s", hex.EncodeToString(sigBytes))
+
+	// Recover signer.
+	msgHash := crypto.Keccak256(testMessage)
+	recoveredPub, err := crypto.SigToPub(msgHash, normalizeV(sigBytes))
+	if err != nil {
+		return errors.Errorf("ecrecover: %s", err)
+	}
+	recoveredAddr := crypto.PubkeyToAddress(*recoveredPub)
+	logger.Infof("  Recovered signer: %s", recoveredAddr.Hex())
+	logger.Infof("  Expected signer:  %s", testAddress.Hex())
+
+	if recoveredAddr != testAddress {
+		return errors.Errorf("FAIL: recovered signer %s does not match expected %s", recoveredAddr.Hex(), testAddress.Hex())
+	}
+
+	logger.Infof("All direct tests passed!")
+	return nil
+}
+
+// stringToBytes32Hash encodes a UTF-8 string into a common.Hash with the
+// string bytes left-aligned (right-padded with zeros), matching Solidity's
+// bytes32("FOO").
+func stringToBytes32Hash(s string) common.Hash {
+	var h common.Hash
+	copy(h[:], []byte(s))
+	return h
+}
+
 // ── helpers ──────────────────────────────────────────────────────────────────
 
 // actionResult mirrors the proxy /action/result response (simplified).
@@ -151,6 +264,19 @@ type actionResult struct {
 	Status int    `json:"status"`
 	Data   []byte `json:"data"`
 	Log    string `json:"log"`
+}
+
+// pollDirectResult polls for a direct instruction result using submissionTag=submit.
+func pollDirectResult(extProxyURL string, actionID common.Hash, timeout time.Duration) (*actionResult, error) {
+	actionResp, err := fccutils.ActionResultWithTag(extProxyURL, actionID, "submit")
+	if err == nil && actionResp.Result.Status >= 1 {
+		return &actionResult{
+			Status: int(actionResp.Result.Status),
+			Data:   []byte(actionResp.Result.Data),
+			Log:    actionResp.Result.Log,
+		}, nil
+	}
+	return nil, errors.Errorf("action result not available: %v", err)
 }
 
 // pollResult polls the extension proxy for an action result until it completes
