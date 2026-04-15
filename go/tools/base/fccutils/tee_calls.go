@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"time"
 
@@ -75,10 +76,21 @@ func TeeProxyId(teeInfo *types.SignedTeeInfoResponse) (common.Address, common.Ad
 }
 
 func ActionResult(nodeURL string, actionID common.Hash) (*types.ActionResponse, error) {
+	return ActionResultWithTag(nodeURL, actionID, "")
+}
+
+// ActionResultWithTag polls for an action result, optionally filtering by submission tag.
+// Direct instructions use submissionTag="submit".
+func ActionResultWithTag(nodeURL string, actionID common.Hash, submissionTag string) (*types.ActionResponse, error) {
+	url := nodeURL + "/action/result/" + actionID.Hex()
+	if submissionTag != "" {
+		url += "?submissionTag=" + submissionTag
+	}
+
 	var result *http.Response
 	var err error
 	for i := range repeats {
-		result, err = http.Get(nodeURL + "/action/result/" + actionID.Hex())
+		result, err = http.Get(url)
 		if err == nil && result.StatusCode == http.StatusOK {
 			break
 		}
@@ -102,6 +114,46 @@ func ActionResult(nodeURL string, actionID common.Hash) (*types.ActionResponse, 
 	}
 
 	return &response, nil
+}
+
+// SendDirect sends a direct instruction to the proxy's POST /direct endpoint,
+// bypassing the on-chain instruction flow. Returns the action ID for polling.
+func SendDirect(nodeURL, apiKey string, opType, opCommand common.Hash, message []byte) (common.Hash, error) {
+	reqBody, err := json.Marshal(types.DirectInstruction{
+		OPType:    opType,
+		OPCommand: opCommand,
+		Message:   message,
+	})
+	if err != nil {
+		return common.Hash{}, errors.Errorf("marshal direct instruction: %s", err)
+	}
+
+	req, err := http.NewRequest(http.MethodPost, nodeURL+"/direct", bytes.NewReader(reqBody))
+	if err != nil {
+		return common.Hash{}, errors.Errorf("create request: %s", err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if apiKey != "" {
+		req.Header.Set("X-API-Key", apiKey)
+	}
+
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return common.Hash{}, errors.Errorf("request error: %s", err)
+	}
+	defer resp.Body.Close()
+
+	respBody, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != http.StatusOK {
+		return common.Hash{}, errors.Errorf("proxy returned %d: %s", resp.StatusCode, string(respBody))
+	}
+
+	var action types.Action
+	if err := json.Unmarshal(respBody, &action); err != nil {
+		return common.Hash{}, errors.Errorf("decode response: %s", err)
+	}
+
+	return action.Data.ID, nil
 }
 
 func SetProxyUrl(configurationPort int, proxyPort int) error {
