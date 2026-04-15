@@ -29,6 +29,7 @@ services:
       - ./config/proxy/extension_proxy.toml:/app/config/config.toml:ro
     environment:
       - PRIVATE_KEY=${PRIVATE_KEY:?Set PRIVATE_KEY in .env}
+      - DIRECT_API_KEY=${DIRECT_API_KEY:-}
     ports:
       - "${EXT_PROXY_INTERNAL_BIND:-0.0.0.0:6675}:6663"
       - "${EXT_PROXY_EXTERNAL_BIND:-0.0.0.0:6676}:6664"

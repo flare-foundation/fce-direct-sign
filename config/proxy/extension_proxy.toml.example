@@ -47,3 +47,10 @@ cycle_queue_response_wait = "2s"
 [voting]
 proposal_expiration = "120s"
 max_pending_request = 10000
+
+# Direct instructions - enable POST /direct on the external port to bypass
+# on-chain instruction flow.  Requires an API key unless no_api_key = true.
+[direct]
+enable = true
+api_key_variable = "DIRECT_API_KEY"
+no_api_key = false

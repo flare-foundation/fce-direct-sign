@@ -1,7 +1,7 @@
 # Self-contained build of tee-proxy. Clones both tee-proxy and tee-node
 # (its dependency) from GitHub so no local sibling repos are needed.
 
-ARG TEE_PROXY_VERSION=main
+ARG TEE_PROXY_VERSION=v0.0.13
 ARG TEE_NODE_VERSION=main
 
 FROM golang:1.25.1-alpine AS builder
@@ -16,6 +16,12 @@ RUN git clone --depth 1 --branch ${TEE_PROXY_VERSION} https://github.com/flare-f
 RUN git clone --depth 1 --branch ${TEE_NODE_VERSION} https://github.com/flare-foundation/tee-node.git
 
 WORKDIR /app/tee-proxy
+
+# Patch: assign actionQueues in NewExternal (missing in upstream, causes nil
+# pointer panic on POST /direct).
+RUN sed -i 's/privKey:            privateKey,/actionQueues:       actionQueues,\n\t\tprivKey:            privateKey,/' \
+    internal/server/external.go
+
 RUN go mod download
 RUN CGO_ENABLED=0 GOOS=linux go build -a -o main ./cmd/proxy
 
