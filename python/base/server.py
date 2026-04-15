@@ -131,9 +131,12 @@ class Server:
         if handler is None:
             return 501, "unsupported op type"
 
+        # Direct instructions use "message" instead of "originalMessage".
+        msg = df.original_message or df.message
+
         # Serialize handler calls with exclusive lock.
         with self.mu:
-            data, status, err = handler(df.original_message)
+            data, status, err = handler(msg)
 
         result = ActionResult(
             id=action.data.id,

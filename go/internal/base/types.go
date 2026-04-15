@@ -24,8 +24,11 @@ type ActionData struct {
 }
 
 // DataFixed is the decoded content of ActionData.Message.
+// For on-chain instructions the message is a full DataFixed JSON.
+// For direct instructions (POST /direct) it is a DirectInstruction with
+// only opType, opCommand, and message — the remaining fields are absent.
 type DataFixed struct {
-	InstructionID          string   `json:"instructionId"`
+	InstructionID          string   `json:"instructionId,omitempty"`
 	TeeID                  string   `json:"teeId,omitempty"`
 	Timestamp              int64    `json:"timestamp,omitempty"`
 	RewardEpochID          int64    `json:"rewardEpochId,omitempty"`
@@ -35,6 +38,8 @@ type DataFixed struct {
 	CosignersThreshold     int64    `json:"cosignersThreshold,omitempty"`
 	OriginalMessage        string   `json:"originalMessage,omitempty"`
 	AdditionalFixedMessage string   `json:"additionalFixedMessage,omitempty"`
+	// Message is used by direct instructions (alias for OriginalMessage).
+	Message string `json:"message,omitempty"`
 }
 
 // ActionResult is the response returned from POST /action.

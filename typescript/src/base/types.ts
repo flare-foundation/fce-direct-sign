@@ -17,9 +17,14 @@ export interface Action {
   signatures?: string[];
 }
 
-/** Decoded content of ActionData.message. */
+/**
+ * Decoded content of ActionData.message.
+ * For on-chain instructions the message is a full DataFixed JSON.
+ * For direct instructions (POST /direct) it is a DirectInstruction with
+ * only opType, opCommand, and message — the remaining fields are absent.
+ */
 export interface DataFixed {
-  instructionId: string;
+  instructionId?: string;
   teeId?: string;
   timestamp?: number;
   rewardEpochId?: number;
@@ -29,6 +34,8 @@ export interface DataFixed {
   cosignersThreshold?: number;
   originalMessage?: string;
   additionalFixedMessage?: string;
+  /** Used by direct instructions (alias for originalMessage). */
+  message?: string;
 }
 
 /** Response returned from POST /action. */

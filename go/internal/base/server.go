@@ -89,9 +89,15 @@ func (s *Server) handleAction(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Direct instructions use "message" instead of "originalMessage".
+	msg := df.OriginalMessage
+	if msg == "" {
+		msg = df.Message
+	}
+
 	// Serialize handler calls with exclusive lock.
 	s.mu.Lock()
-	data, status, handlerErr := handler(df.OriginalMessage)
+	data, status, handlerErr := handler(msg)
 	s.mu.Unlock()
 
 	result := ActionResult{

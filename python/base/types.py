@@ -29,11 +29,16 @@ class Action:
 
 @dataclass
 class DataFixed:
-    """Decoded content of ActionData.message."""
+    """Decoded content of ActionData.message.
 
-    instruction_id: str
+    For on-chain instructions the message is a full DataFixed JSON.
+    For direct instructions (POST /direct) it is a DirectInstruction with
+    only opType, opCommand, and message — the remaining fields are absent.
+    """
+
     op_type: str
     op_command: str
+    instruction_id: str = ""
     tee_id: str = ""
     timestamp: int = 0
     reward_epoch_id: int = 0
@@ -41,6 +46,8 @@ class DataFixed:
     cosigners_threshold: int = 0
     original_message: str = ""
     additional_fixed_message: str = ""
+    # message is used by direct instructions (alias for original_message).
+    message: str = ""
 
 
 @dataclass
@@ -168,11 +175,15 @@ def parse_action(raw: dict[str, Any]) -> Action:
 
 
 def parse_data_fixed(raw: dict[str, Any]) -> DataFixed:
-    """Parse a raw JSON dict into a DataFixed."""
+    """Parse a raw JSON dict into a DataFixed.
+
+    Handles both on-chain DataFixed (with instructionId, originalMessage) and
+    direct instructions (with only opType, opCommand, message).
+    """
     return DataFixed(
-        instruction_id=raw["instructionId"],
         op_type=raw["opType"],
         op_command=raw["opCommand"],
+        instruction_id=raw.get("instructionId", ""),
         tee_id=raw.get("teeId", ""),
         timestamp=raw.get("timestamp", 0),
         reward_epoch_id=raw.get("rewardEpochId", 0),
@@ -180,4 +191,5 @@ def parse_data_fixed(raw: dict[str, Any]) -> DataFixed:
         cosigners_threshold=raw.get("cosignersThreshold", 0),
         original_message=raw.get("originalMessage", ""),
         additional_fixed_message=raw.get("additionalFixedMessage", ""),
+        message=raw.get("message", ""),
     )

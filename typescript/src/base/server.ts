@@ -150,7 +150,9 @@ export class Server {
     const resultPromise = new Promise<[string | null, number, string | null]>(
       (resolve) => {
         this.handlerQueue = this.handlerQueue.then(async () => {
-          const result = await handler(df.originalMessage ?? "");
+          // Direct instructions use "message" instead of "originalMessage".
+          const msg = df.originalMessage || df.message || "";
+          const result = await handler(msg);
           resolve(result);
         });
       }
