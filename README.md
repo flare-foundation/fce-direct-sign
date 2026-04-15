@@ -44,10 +44,13 @@ Run the sign extension locally, expose it to the internet via a tunnel
 (cloudflared, ngrok, etc.), and register + test it on the Coston2 testnet
 (chain ID 114).
 
+Instructions are sent directly to the TEE proxy via its `POST /direct`
+endpoint, bypassing the InstructionSender smart contract. This is the
+recommended way to interact with the extension.
+
 All deployment, registration, and testing tools are in `go/tools/` and work
-for **all extension languages**. The scripts interact with smart contracts and
-the TEE proxy — they don't depend on the extension's implementation language.
-Set `LANGUAGE` in `.env` to choose which Docker image to build.
+for **all extension languages**. Set `LANGUAGE` in `.env` to choose which
+Docker image to build.
 
 See [`go/README.md`](go/README.md#tools-gotools) for tool details.
 
@@ -56,14 +59,13 @@ See [`go/README.md`](go/README.md#tools-gotools) for tool details.
 - Docker
 - [cloudflared](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/)
   to expose a local port to the internet (no account required; [ngrok](https://ngrok.com/) also works but needs sign-up)
-- [Foundry](https://book.getfoundry.sh/getting-started/installation) (`forge`, `cast`)
-  for contract compilation and verification
 - A funded Coston2 wallet (needs C2FLR for gas + TEE registration fees)
 - Go >= 1.23 (for the deployment/registration tools in `go/tools/`)
+- Access to a Coston2 C-chain indexer database (the proxy requires it on startup)
 
 ### Quick start (scripted)
 
-Once your environment is configured (steps 0 below), you can run the entire
+Once your environment is configured (step 0 below), you can run the entire
 deploy → start → register → test flow with a single command:
 
 ```bash
@@ -82,8 +84,8 @@ Or run each phase individually:
 # 3. Register TEE version + TEE machine on-chain
 ./scripts/post-build.sh
 
-# 4. Run the end-to-end test
-./scripts/test.sh
+# 4. Run the end-to-end test (via /direct, no contract interaction)
+./scripts/test-direct.sh
 
 # Stop everything
 ./scripts/stop-services.sh
@@ -91,70 +93,55 @@ Or run each phase individually:
 
 The scripts read configuration from `.env` and auto-detect the addresses file.
 `pre-build.sh` writes the generated `EXTENSION_ID` and `INSTRUCTION_SENDER` to
-`config/extension.env`, which all later scripts pick up automatically — no need
-to copy values into `.env` by hand.
-
-> **Note**: You still need to configure `.env` and
-> `config/proxy/extension_proxy.toml` before running the scripts (step 0 below),
-> and you still need a running tunnel with `TUNNEL_URL` set in `.env` before
-> post-build can register the TEE machine (step 4 in the manual flow).
+`config/extension.env`, which all later scripts pick up automatically.
 
 ---
 
 ### Manual steps
 
 The sections below walk through each step individually, which is useful for
-understanding the flow or debugging issues. The scripts above automate this
-same sequence.
+understanding the flow or debugging issues.
 
 ### Step 0: Configure environment
 
 ```bash
 cp .env.example .env
-# Edit .env and fill in PRIVATE_KEY and INITIAL_OWNER.
-# Set LANGUAGE=go, LANGUAGE=python, or LANGUAGE=typescript
-# to choose which implementation the Docker stack runs.
+# Edit .env and fill in:
+#   PRIVATE_KEY       — funded Coston2 wallet private key
+#   INITIAL_OWNER     — address derived from PRIVATE_KEY
+#   LANGUAGE          — go, python, or typescript
+#   DIRECT_API_KEY    — any secret string for /direct endpoint auth
 
 cp config/proxy/extension_proxy.toml.example config/proxy/extension_proxy.toml
-# Edit config/proxy/extension_proxy.toml and fill in the DB credentials
-# for the Coston2 C-chain indexer (username and password in the [db] section).
+# Edit config/proxy/extension_proxy.toml:
+#   [db] section      — fill in username and password for the Coston2 C-chain
+#                        indexer. The proxy requires a DB connection on startup.
+#   [direct] section  — already enabled in the example config.
 ```
 
-### Step 1: Deploy InstructionSender
+> **Note**: The proxy connects to the C-chain indexer database on startup.
+> If the DB is unreachable or the credentials are wrong, the proxy will crash.
+> Make sure the `[db]` section in `extension_proxy.toml` has valid credentials.
+
+### Step 1: Deploy contract and register extension
 
 ```bash
 cd go/tools
 go run ./cmd/deploy-contract
 ```
 
-The deploy tool automatically verifies the contract source on the
-[Coston2 block explorer](https://coston2-explorer.flare.network/).
-Pass `--no-verify` to skip.
-
-Save the printed address in `.env`:
+Save the printed address in `.env` as `INSTRUCTION_SENDER`, then register:
 
 ```bash
-# Add to .env
-INSTRUCTION_SENDER="<deployed-address>"
-```
-
-### Step 2: Register the extension
-
-```bash
-cd go/tools
 go run ./cmd/register-extension
 ```
 
-Save the printed extension ID in `.env`:
+Save the printed extension ID in `.env` as `EXTENSION_ID`.
 
-```bash
-# Add to .env
-EXTENSION_ID="0x<64-hex-chars>"
-```
+> Or run `./scripts/pre-build.sh` to do both steps and write
+> `config/extension.env` automatically.
 
-### Step 3: Start the extension stack
-
-Build and start the stack (rebuild when switching `LANGUAGE` in `.env`):
+### Step 2: Start the extension stack
 
 ```bash
 docker compose build
@@ -168,7 +155,7 @@ until curl -sf http://localhost:6676/info >/dev/null 2>&1; do sleep 2; done
 echo "Extension proxy is ready"
 ```
 
-### Step 4: Start tunnel
+### Step 3: Start tunnel
 
 In a separate terminal, expose the extension proxy port (6676) to the internet:
 
@@ -191,14 +178,14 @@ TUNNEL_URL="https://<your-tunnel-url>"
 > computer sleeps or restarts, restart the tunnel and update `TUNNEL_URL`
 > in `.env` with the new URL.
 
-### Step 5: Add TEE version
+### Step 4: Add TEE version
 
 ```bash
 cd go/tools
 go run ./cmd/allow-tee-version -p http://localhost:6676
 ```
 
-### Step 6: Register the TEE machine
+### Step 5: Register the TEE machine
 
 Make sure `TUNNEL_URL` is set correctly in `.env`.
 
@@ -210,27 +197,52 @@ go run ./cmd/register-tee -p http://localhost:6676 -l
 The `-l` flag enables local/test mode (required when the TEE returns a test
 attestation token instead of a real GCP JWT).
 
-The `-p` flag specifies an existing production TEE on extension 0 that
-performs the FTDC availability check on your TEE. It defaults to
-`https://tee-proxy-coston2-1.flare.rocks` (the Coston2 public TEE proxy).
+### Step 6: Test via direct mode
 
-### Step 7: Run the end-to-end test
-
-Make sure `INSTRUCTION_SENDER` and `TUNNEL_URL` are set correctly in `.env`.
+Send instructions directly to the proxy's `POST /direct` endpoint, bypassing
+the smart contract:
 
 ```bash
-cd go/tools
-go run ./cmd/run-test -p http://localhost:6676
+./scripts/test-direct.sh
 ```
 
 The test will:
 
-1. Call `setExtensionId()` on the InstructionSender
-2. Fetch the TEE's public key from the proxy
-3. ECIES-encrypt a test private key and send `updateKey` on-chain
-4. Wait for the TEE to process the instruction
-5. Send a `sign` instruction on-chain
-6. Verify the returned signature matches the test private key
+1. Fetch the TEE's public key from the proxy
+2. ECIES-encrypt a test private key
+3. Send `updateKey` via `POST /direct` and poll for the result
+4. Send `sign` via `POST /direct` and poll for the result
+5. Verify the returned signature matches the test private key
+
+You can also send instructions manually with curl:
+
+```bash
+# updateKey — store an encrypted private key
+curl -X POST http://localhost:6676/direct \
+  -H "Content-Type: application/json" \
+  -H "X-API-Key: $DIRECT_API_KEY" \
+  -d '{
+    "opType":    "0x4b45590000000000000000000000000000000000000000000000000000000000",
+    "opCommand": "0x5550444154450000000000000000000000000000000000000000000000000000",
+    "message":   "0x<ECIES-encrypted-private-key>"
+  }'
+
+# sign — sign a message with the stored key
+curl -X POST http://localhost:6676/direct \
+  -H "Content-Type: application/json" \
+  -H "X-API-Key: $DIRECT_API_KEY" \
+  -d '{
+    "opType":    "0x4b45590000000000000000000000000000000000000000000000000000000000",
+    "opCommand": "0x5349474e00000000000000000000000000000000000000000000000000000000",
+    "message":   "0x48656c6c6f"
+  }'
+```
+
+The `opType` and `opCommand` values are UTF-8 strings right-padded to 32 bytes
+(matching Solidity's `bytes32("KEY")`, `bytes32("UPDATE")`, `bytes32("SIGN")`).
+
+The response is the generated Action JSON containing the action ID. Poll
+`GET /action/result/<action-id>` for the result.
 
 ---
 
